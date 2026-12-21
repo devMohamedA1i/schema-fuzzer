@@ -6,6 +6,10 @@ import copy
 import random
 import string
 
+MAX_GEN_LENGTH = 10_000
+MAX_GEN_ITEMS = 1_000
+MAX_DEPTH = 16
+
 UNICODE_CASES = [
     "café",
     "naïve",
@@ -26,40 +30,54 @@ MALFORMED_STRINGS = [
 ]
 
 
-def _valid_value(schema, rng):
+def _valid_value(schema, rng, _depth=0):
+    if not isinstance(schema, dict) or _depth >= MAX_DEPTH:
+        return None
     kind = schema.get("type")
     if "enum" in schema:
-        return rng.choice(schema["enum"])
+        choices = schema["enum"]
+        return rng.choice(choices) if choices else None
     if kind == "string":
-        length = schema.get("minLength", 1)
-        return "".join(rng.choices(string.ascii_letters, k=max(1, length)))
+        length = min(MAX_GEN_LENGTH, max(1, int(schema.get("minLength", 1))))
+        return "".join(rng.choices(string.ascii_letters, k=length))
     if kind == "integer":
         low = int(schema.get("minimum", 0))
         high = int(schema.get("maximum", low + 100))
+        if high < low:
+            low, high = high, low
         return rng.randint(low, high)
     if kind == "number":
         low = float(schema.get("minimum", 0.0))
         high = float(schema.get("maximum", low + 100.0))
+        if high < low:
+            low, high = high, low
         return round(rng.uniform(low, high), 3)
     if kind == "boolean":
         return rng.choice([True, False])
     if kind == "array":
-        count = int(schema.get("minItems", 1))
-        return [_valid_value(schema.get("items", {}), rng) for _ in range(count)]
+        count = min(MAX_GEN_ITEMS, max(0, int(schema.get("minItems", 1))))
+        return [_valid_value(schema.get("items", {}), rng, _depth + 1) for _ in range(count)]
     if kind == "object":
         props = schema.get("properties") or {}
         required = schema.get("required") or list(props)
-        return {key: _valid_value(props.get(key, {}), rng) for key in required}
+        return {key: _valid_value(props.get(key, {}), rng, _depth + 1) for key in required}
     return None
 
 
 def boundary_cases(schema):
     cases = []
+    if not isinstance(schema, dict):
+        return cases
     kind = schema.get("type")
     if kind == "string":
-        for length in (0, 1, int(schema.get("minLength", 0)), int(schema.get("maxLength", 0) or 0)):
+        for length in (
+            0,
+            1,
+            int(schema.get("minLength", 0)),
+            int(schema.get("maxLength", 0) or 0),
+        ):
             if length >= 0:
-                cases.append("a" * length)
+                cases.append("a" * min(length, MAX_GEN_LENGTH))
         cases.extend(UNICODE_CASES[:3])
     elif kind in {"integer", "number"}:
         for key in ("minimum", "maximum"):
@@ -70,8 +88,9 @@ def boundary_cases(schema):
     elif kind == "array":
         for count in (0, 1, int(schema.get("minItems", 0)), int(schema.get("maxItems", 0) or 0)):
             if count >= 0:
+                capped = min(count, MAX_GEN_ITEMS)
                 cases.append(
-                    [_valid_value(schema.get("items", {}), random.Random(1)) for _ in range(count)]
+                    [_valid_value(schema.get("items", {}), random.Random(1)) for _ in range(capped)]
                 )
     elif kind == "object":
         base = _valid_value(schema, random.Random(1))
